@@ -14,10 +14,11 @@ import os
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 
 import review_core as core
-from store import ProjectStore, ReviewGateError
+import scheduler as sched
+from store import ProjectStore, ReviewGateError, ScheduleGateError
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -59,11 +60,13 @@ def create_app(data_path: str | os.PathLike[str] | None = None) -> Flask:
             **state,
             "status": status,
             "review_fresh": fresh,
+            "schedule_fresh": store.schedule_fresh(state),
             "timeline": timeline,
             "constants": {
                 "dense_count": core.DENSE_COUNT,
                 "dense_span_ms": core.DENSE_SPAN_MS,
                 "query_window_ms": core.QUERY_WINDOW_MS,
+                "allowed_fps": list(sched.ALLOWED_FPS),
             },
         }
 
@@ -160,6 +163,61 @@ def create_app(data_path: str | os.PathLike[str] | None = None) -> Flask:
         except ReviewGateError as exc:
             return jsonify({"error": str(exc), "code": "gate"}), 409
         return jsonify(payload())
+
+    # ---------------- 帧指令排表（仅已通过剪法） ----------------
+    def _parse_fps(data: Any) -> int:
+        raw = None
+        if isinstance(data, dict):
+            raw = data.get("fps", request.args.get("fps"))
+        else:
+            raw = request.args.get("fps")
+        try:
+            fps = core._as_int(raw, "帧率")
+        except core.SegmentError:
+            raise sched.ScheduleError("帧率必须是整数，且只支持 24、25、30 帧/秒")
+        if fps not in sched.ALLOWED_FPS:
+            raise sched.ScheduleError(
+                f"帧率只支持 {sched.ALLOWED_FPS[0]}、{sched.ALLOWED_FPS[1]}、"
+                f"{sched.ALLOWED_FPS[2]} 帧/秒"
+            )
+        return fps
+
+    @app.post("/api/schedule")
+    def run_schedule() -> Any:
+        try:
+            fps = _parse_fps(request.get_json(silent=True))
+            schedule = store.run_schedule(fps)
+        except sched.ScheduleError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except ScheduleGateError as exc:
+            return jsonify({"error": str(exc), "code": "gate"}), 409
+        return jsonify(payload() | {"schedule_result": schedule})
+
+    @app.get("/api/schedule.csv")
+    def download_schedule() -> Any:
+        try:
+            fps = _parse_fps(None)
+            schedule = store.get_downloadable_schedule(fps)
+        except sched.ScheduleError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except ScheduleGateError as exc:
+            return jsonify({"error": str(exc), "code": "gate"}), 409
+
+        # 下载前再独立复核一遍硬约束，双保险
+        state = store.snapshot()
+        timeline = core.build_timeline(state["segments"])
+        violations = sched.verify_schedule(schedule, timeline)
+        if violations:
+            return jsonify({"error": "排表复核未通过：" + "；".join(violations),
+                            "code": "gate"}), 409
+
+        csv_text = "\n".join(sched.to_csv_lines(schedule)) + "\n"
+        filename = f"light-commands-{schedule['fps']}fps-v{schedule['version']}.csv"
+        # UTF-8 BOM，方便老师直接用 Excel 打开中文列不乱码
+        resp = Response("\ufeff" + csv_text, mimetype="text/csv")
+        resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+        resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return resp
 
     return app
 

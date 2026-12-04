@@ -418,3 +418,25 @@ details > summary {
   .query-hit { grid-template-columns: 70px 64px 1fr; }
   .query-hit .qh-change { grid-column: 3; }
 }
+
+/* ---------- ④ 帧指令排表 ---------- */
+.schedule-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.schedule-bar .field.inline span { font-weight: 600; color: var(--ink-soft); font-size: .82rem; }
+.schedule-hint { font-size: .8rem; color: var(--ink-soft); }
+.schedule-table td.num, .schedule-table th { white-space: nowrap; }
+.row-initial { background: var(--primary-soft); }
+.row-initial .state-chip { font-weight: 700; }
+.blocked-reasons {
+  margin: 10px 0 4px;
+  padding-left: 20px;
+  color: var(--danger);
+  font-size: .85rem;
+}
+.blocked-reasons li { margin: 3px 0; }
+.kind-tag.source { background: #e8efff; color: var(--source); border-color: #c7d8fe; }

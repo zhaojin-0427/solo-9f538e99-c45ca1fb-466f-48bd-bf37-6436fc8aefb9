@@ -13,7 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 拷贝应用代码与前端资源
-COPY review_core.py store.py server.py ./
+COPY review_core.py scheduler.py store.py server.py ./
 COPY templates ./templates
 COPY static ./static
 

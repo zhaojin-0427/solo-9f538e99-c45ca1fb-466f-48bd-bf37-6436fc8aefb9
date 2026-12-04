@@ -137,11 +137,47 @@
         </div>
       </details>
     </section>
+
+    <section class="panel" aria-labelledby="scheduleTitle">
+      <div class="panel-head row-between">
+        <div>
+          <h2 id="scheduleTitle">④ 明暗控制台帧指令排表（CSV）</h2>
+          <p class="panel-hint">仅对<strong>已通过</strong>的剪法开放。选择 24 / 25 / 30 帧/秒后排表：总帧数向上取整，第 0 帧写初始明暗；每次切换只能落到原时刻向上或向下取整的帧，帧号严格递增且在第 0 帧之后、总帧数之前；原片切换与拼接切换全部保留，按实际帧时刻仍不得出现首末不足一秒的四连。</p>
+        </div>
+      </div>
+      <div class="schedule-bar">
+        <label class="field inline">
+          <span>帧率</span>
+          <select id="scheduleFps">
+            <option value="24">24 帧/秒</option>
+            <option value="25" selected>25 帧/秒</option>
+            <option value="30">30 帧/秒</option>
+          </select>
+        </label>
+        <button id="btnSchedule" class="btn btn-primary" type="button" disabled>排表</button>
+        <button id="btnDownloadCsv" class="btn btn-success" type="button" disabled>下载 CSV 指令</button>
+        <span id="scheduleHint" class="schedule-hint"></span>
+      </div>
+      <div id="scheduleStatus" class="review-status"></div>
+      <div id="scheduleBlocked" class="warning-list"></div>
+      <details class="switch-table-wrap" id="scheduleTableWrap" hidden>
+        <summary>帧指令明细（实际帧号 · 目标明暗 · 原出处）</summary>
+        <div class="table-scroll">
+          <table class="switch-table schedule-table">
+            <thead>
+              <tr><th>帧号</th><th>目标明暗</th><th>对应时刻</th><th>取整</th><th>类型 / 原出处</th></tr>
+            </thead>
+            <tbody id="scheduleTableBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
   </div>
 </main>
 
 <footer class="page-footer">
   <p>判定口径：切换时刻为整数毫秒；保留区间含起点、不含终点；保留段开头沿用原片该刻明暗；拼接两侧明暗不同才计一次切换；连续 4 次切换首末相隔 <strong>&lt; 1000 ms</strong> 记为一组预警（恰好 1000 ms 不预警，重叠窗口分别列出）。只有<strong>当前剪法已完成全片复核且零预警</strong>时，「标记为通过」才可提交；任何排序或剪口修改都会使通过状态失效。</p>
+  <p>帧指令口径：总帧数 = 成片毫秒 × 帧率 ÷ 1000 后<strong>向上取整</strong>；第 0 帧写初始明暗；切换帧只能取原毫秒时刻的向下/向上取整帧，严格递增且满足 0 &lt; 帧号 &lt; 总帧数；排表后若<strong>改了剪法、恢复过示例或换了帧率</strong>，旧排表立即失效，必须重新排表才能下载 CSV；排不出时页面指出卡住的切换且不提供下载。</p>
 </footer>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>

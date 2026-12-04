@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import review_core as core
+import scheduler as sched
 
 
 def _now_iso() -> str:
@@ -75,6 +76,9 @@ def seed_state() -> dict[str, Any]:
         "segments": segments,
         "review": None,   # 最近一次全片复核 {version, ran_at, ...warnings}
         "passed": False, # 是否基于“当前 version”被显式标记通过
+        # 最近一次帧指令排表 {version, fps, ran_at, feasible, ...行与卡住诊断}；
+        # 改剪法/恢复示例/换帧率重排都会替换或失效它
+        "schedule": None,
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
     }
@@ -82,6 +86,10 @@ def seed_state() -> dict[str, Any]:
 
 class ReviewGateError(RuntimeError):
     """不满足标记通过的条件。"""
+
+
+class ScheduleGateError(RuntimeError):
+    """不满足帧指令排表/下载的前置条件。"""
 
 
 class ProjectStore:
@@ -101,6 +109,7 @@ class ProjectStore:
                     data.setdefault("version", 1)
                     data.setdefault("review", None)
                     data.setdefault("passed", False)
+                    data.setdefault("schedule", None)
                     return data
             except (json.JSONDecodeError, OSError):
                 backup = self.path.with_suffix(".corrupt.json")
@@ -136,11 +145,18 @@ class ProjectStore:
         review = st.get("review")
         return bool(review and review.get("version") == st.get("version"))
 
+    def schedule_fresh(self, state: dict[str, Any] | None = None) -> bool:
+        st = state or self.state
+        schedule = st.get("schedule")
+        return bool(schedule and schedule.get("version") == st.get("version"))
+
     # ---------- 变更 ----------
     def _bump(self) -> None:
         self.state["version"] = int(self.state.get("version", 1)) + 1
         # 剪法一变，通过标记立即失效；旧复核结果保留用于显示“已过期”
         self.state["passed"] = False
+        # 排表同样基于旧剪法：立即失效，需重新排表才能下载
+        self.state["schedule"] = None
 
     def add_segment(self, clean: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -220,3 +236,68 @@ class ProjectStore:
             self.state["passed"] = True
             self._persist()
             return copy.deepcopy(self.state)
+
+    # ---------- 帧指令排表与下载闸门 ----------
+    def run_schedule(self, fps: int) -> dict[str, Any]:
+        """对当前**已通过**的剪法按帧率排表，结果落盘并返回。
+
+        - 只有当前剪法已标记通过（passed=True，隐含“已复核且零预警”）才允许排表；
+        - 排不出（feasible=False）也保存诊断结果，前端展示卡住的切换，
+          但下载接口会拒绝；
+        - 每次调用都以当前 version 重新排表，天然覆盖旧帧率的结果。
+        """
+        with self._lock:
+            if not self.state.get("passed"):
+                raise ScheduleGateError(
+                    "只有当前剪法已「全片复核、零预警并标记通过」后才能排帧指令表；"
+                    "请先完成复核并标记通过"
+                )
+            if not isinstance(fps, int) or isinstance(fps, bool) or fps not in sched.ALLOWED_FPS:
+                raise sched.ScheduleError(
+                    f"帧率只支持 {sched.ALLOWED_FPS[0]}、{sched.ALLOWED_FPS[1]}、"
+                    f"{sched.ALLOWED_FPS[2]} 帧/秒"
+                )
+            timeline = core.build_timeline(self.state["segments"])
+            result = sched.schedule_timeline(timeline, fps)
+            schedule = {
+                "version": self.state["version"],
+                "fps": fps,
+                "ran_at": _now_iso(),
+                "feasible": result["feasible"],
+                "total_ms": result["total_ms"],
+                "total_frames": result["total_frames"],
+                "switch_count": result["switch_count"],
+                "rows": result["rows"],
+                "frame_switches": result["frame_switches"],
+                "blocked": result["blocked"],
+            }
+            self.state["schedule"] = schedule
+            self._persist()
+            return copy.deepcopy(schedule)
+
+    def get_downloadable_schedule(self, fps: int | None = None) -> dict[str, Any]:
+        """下载闸门：返回可下载的排表，否则抛 ScheduleGateError。
+
+        - 无排表 / 排表基于旧剪法（改剪法、恢复示例后）→ 拒绝；
+        - 指定了帧率但与排表帧率不符（换过帧率没重排）→ 拒绝；
+        - 排表不可行（卡住）→ 拒绝。
+        """
+        with self._lock:
+            schedule = self.state.get("schedule")
+            if not schedule:
+                raise ScheduleGateError("还没有排表，请先在复核页选择帧率并重新排表")
+            if schedule.get("version") != self.state.get("version"):
+                raise ScheduleGateError("剪法已修改或示例已恢复，旧排表已失效，请重新排表后再下载")
+            if fps is not None and int(fps) != int(schedule.get("fps")):
+                raise ScheduleGateError(
+                    f"帧率已改为 {fps} 帧/秒，但当前排表基于 "
+                    f"{schedule.get('fps')} 帧/秒，请重新排表后再下载"
+                )
+            if not schedule.get("feasible"):
+                blocked = schedule.get("blocked") or {}
+                where = blocked.get("position_label") or f"成片 {blocked.get('time_ms')} ms 处"
+                raise ScheduleGateError(
+                    f"当前剪法在 {where} 的切换排不进帧表（无合规帧位），"
+                    "请调整剪法后重新复核、通过并重新排表"
+                )
+            return copy.deepcopy(schedule)

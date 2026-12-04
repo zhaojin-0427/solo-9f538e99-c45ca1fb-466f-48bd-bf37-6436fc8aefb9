@@ -8,7 +8,6 @@ let state = null;
 let queryTime = null;          // 当前点查时刻（成片 ms）
 let queryData = null;           // 最近一次 /api/query 结果
 let dragId = null;
-
 /* ---------------- 工具 ---------------- */
 
 function esc(value) {
@@ -97,6 +96,7 @@ function renderAll() {
   renderTimeline();
   renderReview();
   renderTables();
+  renderSchedule();
   if (queryTime !== null) {
     runQuery(queryTime, { silent: true });
   }
@@ -507,6 +507,159 @@ function renderTables() {
     </tr>`).join('') || `<tr><td colspan="8" class="muted">还没有片段，请先添加。</td></tr>`;
 }
 
+/* ---------------- 帧指令排表 ---------------- */
+
+const ROUND_LABEL = { exact: '恰好整帧', floor: '向下取整', ceil: '向上取整' };
+
+function scheduleKindTag(kind) {
+  if (kind === 'splice') return '<span class="kind-tag splice">拼接处</span>';
+  if (kind === 'source') return '<span class="kind-tag source">原片时刻</span>';
+  return '<span class="kind-tag">初始</span>';
+}
+
+function renderScheduleRows(rows) {
+  const body = $('#scheduleTableBody');
+  body.innerHTML = rows.map(r => `
+    <tr class="${r.kind === 'initial' ? 'row-initial' : ''}">
+      <td class="num"><strong>${r.frame}</strong></td>
+      <td>${stateChip(r.target)}</td>
+      <td class="num">${r.kind === 'initial' ? '0 ms（第 0 帧）' : `${Number(r.time_ms).toLocaleString('zh-CN')} ms`}</td>
+      <td>${r.kind === 'initial' ? '—' : esc(ROUND_LABEL[r.rounding] || r.rounding)}</td>
+      <td class="pos-cell">
+        <div>${scheduleKindTag(r.kind)}</div>
+        <div class="pos-main">${esc(r.source)}</div>
+      </td>
+    </tr>`).join('');
+}
+
+function renderSchedule() {
+  const btn = $('#btnSchedule');
+  const dl = $('#btnDownloadCsv');
+  const fpsSel = $('#scheduleFps');
+  const hint = $('#scheduleHint');
+  const statusEl = $('#scheduleStatus');
+  const blockedEl = $('#scheduleBlocked');
+  const wrap = $('#scheduleTableWrap');
+  const selectedFps = Number(fpsSel.value);
+  const schedule = state.schedule;
+  const fresh = state.schedule_fresh;
+
+  hint.textContent = '';
+  blockedEl.innerHTML = '';
+  wrap.hidden = true;
+  dl.disabled = true;
+  btn.disabled = !state.passed;
+  btn.title = state.passed
+    ? `按 ${selectedFps} 帧/秒对当前已通过剪法排表`
+    : '需要先全片复核、零预警并「标记为通过」后才能排表';
+
+  if (!state.passed) {
+    statusEl.innerHTML = `<div class="status-line idle">排表仅对<strong>已通过</strong>的剪法开放：请先完成③全片复核并标记通过，再选择帧率排表。</div>`;
+    return;
+  }
+
+  if (!schedule || !fresh) {
+    statusEl.innerHTML = `<div class="status-line idle">当前剪法（v${state.version}）尚未排表${schedule ? '，旧排表随剪法修改/恢复示例已失效' : ''}。选择帧率后点击「排表」；改剪法、恢复示例或换帧率后都需重新排表才能下载。</div>`;
+    return;
+  }
+
+  const fpsMismatch = Number(schedule.fps) !== selectedFps;
+  if (schedule.feasible) {
+    statusEl.innerHTML = `<div class="status-line ok">
+        ✓ 排表完成（剪法 v${schedule.version}，${schedule.fps} 帧/秒，${esc(schedule.ran_at)}）：
+        成片 ${schedule.total_ms.toLocaleString('zh-CN')} ms → 共 <strong>${schedule.total_frames}</strong> 帧
+        （末帧 ${schedule.total_frames - 1}），保留 <strong>${schedule.switch_count}</strong> 次切换
+        （原片时刻与拼接处均保留），指令 ${schedule.rows.length} 行（含第 0 帧初始明暗）。
+      </div>`;
+    wrap.hidden = false;
+    renderScheduleRows(schedule.rows);
+    if (fpsMismatch) {
+      hint.textContent = `当前排表基于 ${schedule.fps} 帧/秒，帧率已选为 ${selectedFps} 帧/秒：请重新排表后再下载。`;
+    } else {
+      hint.textContent = `排表与所选帧率一致（${schedule.fps} 帧/秒），可下载 CSV。`;
+      dl.disabled = false;
+    }
+    return;
+  }
+
+  // 排不出：指出卡住的切换，不提供下载
+  const b = schedule.blocked || {};
+  statusEl.innerHTML = `<div class="status-line bad">
+      ⚠ 排不出合规帧表（${schedule.fps} 帧/秒，共 ${schedule.total_frames} 帧）：第 ${b.order ?? '?'} 次切换卡住，
+      所有允许的帧位都不满足约束。请调整剪法后重新复核、通过并重新排表；<strong>此状态不提供 CSV 下载</strong>。
+    </div>`;
+  blockedEl.innerHTML = `
+    <article class="warning-card">
+      <h3>卡住的切换
+        <span class="kind-tag ${b.kind === 'splice' ? 'splice' : 'source'}">${esc(b.kind_label || '')}</span>
+      </h3>
+      <table class="warn-pos-table">
+        <tbody>
+          <tr><td class="t">成片时刻</td><td><strong>${b.time_ms} ms</strong></td></tr>
+          <tr><td class="t">精确帧位</td><td>${b.exact_frame} 帧（${schedule.fps} 帧/秒）</td></tr>
+          <tr><td class="t">允许落到</td><td>第 ${(b.allowed_frames || []).join(' / ')} 帧（原时刻向上或向下取整）</td></tr>
+          <tr><td class="t">约束要求</td><td>最早只能排第 ${b.required_min_frame} 帧，且须 0 &lt; 帧号 &lt; ${b.total_frames}、严格递增</td></tr>
+          <tr><td class="t">原出处</td><td><div class="pos-main">${esc(b.position_label || '')}</div><div class="pos-detail">${esc(b.location_detail || '')}</div></td></tr>
+          <tr><td class="t">明暗变化</td><td>${esc(b.change_text || '')}</td></tr>
+        </tbody>
+      </table>
+      <ul class="blocked-reasons">
+        ${(b.reasons || []).map(r => `<li>${esc(r)}</li>`).join('')}
+      </ul>
+    </article>`;
+  if (Array.isArray(schedule.rows) && schedule.rows.length > 1) {
+    wrap.hidden = false;
+    renderScheduleRows(schedule.rows);
+  }
+}
+
+async function runSchedule(btn) {
+  const fps = Number($('#scheduleFps').value);
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner" style="display:inline-block;vertical-align:-3px;margin-right:6px"></span>排表中…';
+  try {
+    const data = await api('/api/schedule', { method: 'POST', body: JSON.stringify({ fps }) });
+    state = data;
+    renderAll();
+    const r = data.schedule_result;
+    if (r.feasible) {
+      toast(`排表完成：${r.total_frames} 帧，含 ${r.switch_count} 次切换`, 'success');
+    } else {
+      toast('排不出合规帧表：已标出卡住的切换', 'error');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn.disabled = !state.passed;
+    btn.textContent = original;
+  }
+}
+
+async function downloadCsv() {
+  const fps = $('#scheduleFps').value;
+  try {
+    const res = await fetch(`/api/schedule.csv?fps=${encodeURIComponent(fps)}`);
+    if (!res.ok) {
+      let msg = `下载失败（HTTP ${res.status}）`;
+      try { msg = (await res.json()).error || msg; } catch (_) { /* 非 JSON */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `light-commands-${fps}fps-v${state.version}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('CSV 帧指令已下载', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 /* ---------------- 动作 ---------------- */
 
 async function runAnalyze(btn) {
@@ -604,6 +757,9 @@ function bindEvents() {
   $('#btnPass').addEventListener('click', runPass);
   $('#btnReset').addEventListener('click', runReset);
   $('#btnQuery').addEventListener('click', submitQueryInput);
+  $('#btnSchedule').addEventListener('click', (e) => runSchedule(e.currentTarget));
+  $('#btnDownloadCsv').addEventListener('click', downloadCsv);
+  $('#scheduleFps').addEventListener('change', renderSchedule);
   $('#queryTimeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitQueryInput(); });
   $('#addForm').addEventListener('submit', submitAddForm);
 
