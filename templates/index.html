@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>课件明暗切换复核台</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <div>
+        <h1>课件明暗切换复核台</h1>
+        <p class="subtitle">排序片段 · 设置保留区间 <code>[起点, 终点)</code> · 排查成片中过密的明暗切换</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="statusBadge" class="badge badge-dirty" role="status">未加载</span>
+      <button id="btnAnalyze" class="btn btn-primary" type="button">全片复核</button>
+      <button id="btnPass" class="btn btn-success" type="button" disabled>标记为通过</button>
+      <button id="btnReset" class="btn btn-ghost" type="button" title="恢复内置示例剪法">恢复示例</button>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- 左：片段与剪口 -->
+  <section class="panel" aria-labelledby="segmentsTitle">
+    <div class="panel-head">
+      <h2 id="segmentsTitle">① 片段与剪口</h2>
+      <p class="panel-hint">填写每个片段的时长、初始明暗与切换毫秒（相对该片段起点）；用 ↑↓ 排序，设置保留区间（含起点、不含终点）。修改会立即反映到下方成片时间线。</p>
+    </div>
+    <div id="segmentList" class="segment-list" aria-live="polite"></div>
+
+    <form id="addForm" class="add-form" autocomplete="off">
+      <h3>添加片段</h3>
+      <div class="form-grid">
+        <label class="field field-name">
+          <span>片段名称</span>
+          <input type="text" name="name" placeholder="例如：第三章讲解" maxlength="60" required>
+        </label>
+        <label class="field">
+          <span>时长（毫秒）</span>
+          <input type="number" name="duration_ms" min="1" step="1" value="5000" required>
+        </label>
+        <label class="field">
+          <span>初始明暗</span>
+          <select name="initial">
+            <option value="dark">暗</option>
+            <option value="bright">亮</option>
+          </select>
+        </label>
+        <label class="field field-switches">
+          <span>切换毫秒（逗号分隔，可空）</span>
+          <input type="text" name="switches_ms" placeholder="例如：800, 2100, 3600">
+        </label>
+        <label class="field">
+          <span>保留起点（含）</span>
+          <input type="number" name="keep_start_ms" min="0" step="1" value="0">
+        </label>
+        <label class="field">
+          <span>保留终点（不含）</span>
+          <input type="number" name="keep_end_ms" min="1" step="1" value="5000">
+        </label>
+      </div>
+      <div class="add-form-foot">
+        <span id="addError" class="form-error" role="alert"></span>
+        <button class="btn btn-primary" type="submit">＋ 添加片段</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- 右：时间线 + 点查 + 复核结果 -->
+  <div class="right-col">
+    <section class="panel" aria-labelledby="timelineTitle">
+      <div class="panel-head">
+        <h2 id="timelineTitle">② 成片时间线与随后一秒点查</h2>
+        <p class="panel-hint">点击时间线任意位置（或切换标记），立即查询<strong>当前剪法</strong>下该时刻起随后 1 秒 <code>[点击时刻, +1000ms)</code> 的切换，无需等待全片复核。</p>
+      </div>
+      <div id="timeline" class="timeline" role="application" aria-label="成片时间线，点击选择查询时刻"></div>
+      <div id="timelineAxis" class="timeline-axis"></div>
+      <div class="timeline-legend">
+        <span><i class="dot dot-source"></i>原片时刻切换</span>
+        <span><i class="dot dot-splice"></i>拼接处切换（两侧不同才计）</span>
+        <span><i class="dot dot-dense"></i>属于过密四连（实时提示）</span>
+        <span><i class="cursor-key"></i>查询游标</span>
+      </div>
+      <div class="query-bar">
+        <label class="field inline">
+          <span>点查成片时刻</span>
+          <input type="number" id="queryTimeInput" min="0" step="1" placeholder="毫秒">
+        </label>
+        <button id="btnQuery" class="btn btn-secondary" type="button">查询随后 1 秒</button>
+        <span id="queryRange" class="query-range"></span>
+      </div>
+      <div id="queryResult" class="query-result" aria-live="polite">
+        <p class="muted">尚未选择时刻。点击上方时间线即可点查。</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="reviewTitle">
+      <div class="panel-head row-between">
+        <div>
+          <h2 id="reviewTitle">③ 全片复核（连续四次切换 · 首末不足 1000ms）</h2>
+          <p class="panel-hint">对当前排序与剪口完整计算一次；预警会列出这四次切换的成片位置，并标明是<strong>原片时刻</strong>还是<strong>拼接处</strong>。</p>
+        </div>
+        <div class="review-actions">
+          <button id="btnAnalyze2" class="btn btn-primary" type="button">重新全片复核</button>
+        </div>
+      </div>
+      <div id="reviewStatus" class="review-status"></div>
+      <div id="warningList" class="warning-list"></div>
+      <details class="switch-table-wrap" open>
+        <summary>全部切换明细（当前剪法实时计算）</summary>
+        <div class="table-scroll">
+          <table class="switch-table">
+            <thead>
+              <tr><th>#</th><th>成片时刻</th><th>类型</th><th>位置说明</th><th>明暗变化</th></tr>
+            </thead>
+            <tbody id="switchTableBody"></tbody>
+          </table>
+        </div>
+      </details>
+      <details class="piece-table-wrap">
+        <summary>各片段保留区间与首尾明暗</summary>
+        <div class="table-scroll">
+          <table class="switch-table">
+            <thead>
+              <tr><th>排序</th><th>片段</th><th>原时长</th><th>保留区间</th><th>保留长</th><th>开头明暗</th><th>末态明暗</th><th>成片区间</th></tr>
+            </thead>
+            <tbody id="pieceTableBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </div>
+</main>
+
+<footer class="page-footer">
+  <p>判定口径：切换时刻为整数毫秒；保留区间含起点、不含终点；保留段开头沿用原片该刻明暗；拼接两侧明暗不同才计一次切换；连续 4 次切换首末相隔 <strong>&lt; 1000 ms</strong> 记为一组预警（恰好 1000 ms 不预警，重叠窗口分别列出）。只有<strong>当前剪法已完成全片复核且零预警</strong>时，「标记为通过」才可提交；任何排序或剪口修改都会使通过状态失效。</p>
+</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

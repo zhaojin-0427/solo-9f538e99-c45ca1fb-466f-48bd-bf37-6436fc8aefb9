@@ -1,0 +1,21 @@
+services:
+  courseware-light-review:
+    build: .
+    container_name: courseware-light-review
+    ports:
+      # 宿主机端口可用环境变量 WEB_PORT 覆盖，默认 8000
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      # 复核项目状态（data/state.json）持久化到宿主机
+      - ./data:/app/data
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - DATA_DIR=/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

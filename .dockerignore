@@ -1,0 +1,13 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+tests/
+*.md
+data/state.json
+data/state.json.tmp
+data/*.corrupt.json
+.DS_Store
